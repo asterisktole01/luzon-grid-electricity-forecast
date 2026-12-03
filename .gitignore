@@ -11,13 +11,23 @@ wheels/
 .venv
 
 # Data & Models (keep folders, ignore contents)
+data/*
+!data/.gitkeep
+!data/raw/
+!data/processed/
 data/raw/*
 data/processed/*
 !data/raw/.gitkeep
 !data/processed/.gitkeep
+
 models/*
 !models/.gitkeep
 
+
 # Notebook checkpoints
 .ipynb_checkpoints/
+
+.agents/
+graphify-out
+
 
