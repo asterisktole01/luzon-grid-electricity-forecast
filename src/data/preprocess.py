@@ -3,14 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-CITIES = ["manila", "cavite", "laguna", "batangas", "rizal", "clark"]
-WEATHER_VARS = [
-    "temperature_2m",
-    "relative_humidity_2m",
-    "cloud_cover",
-    "precipitation",
-    "shortwave_radiation",
-]
+
 
 def clean_demand(raw_demand: pd.DataFrame) -> pd.DataFrame:
     """Reshape wide NGCP demand (DATE + hours 1..24) to long hourly timestamps (00:00..23:00)."""
@@ -52,8 +45,8 @@ def build_master_dataset(
     df_demand: pd.DataFrame,
     df_weather: pd.DataFrame,
     df_holidays: pd.DataFrame,
-    cities: list[str] = CITIES,
-    weather_vars: list[str] = WEATHER_VARS,
+    cities: list[str],
+    weather_vars: list[str],
 ) -> pd.DataFrame:
     """Join cleaned demand, weather, and holidays, add calendar/regional features and outage_flag."""
     df = df_demand.merge(df_weather, on="time", how="inner", validate="one_to_one")
