@@ -53,7 +53,7 @@ def build_master_dataset(
 
     df["date"] = df["time"].dt.normalize()
     df["hour"] = df["time"].dt.hour
-    df["dow"] = df["time"].dt.dayofweek
+    df["dow"] = df["time"].dt.day_of_week
     df["month"] = df["time"].dt.month
     df["year"] = df["time"].dt.year
     df["is_weekend"] = (df["dow"] >= 5).astype(int)
