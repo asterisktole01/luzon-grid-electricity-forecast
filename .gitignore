@@ -33,3 +33,9 @@ mlflow.db
 mlruns/
 
 
+# Gradio runtime / flagging artifacts
+.gradio/
+flagged/
+
+# Local environment variables & secrets
+.env

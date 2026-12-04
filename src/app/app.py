@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import gradio as gr
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.app.ui import UI_CSS, build_gradio_ui, build_theme
 from src.serving.inference import load_model_bundle, predict_demand
 
 # === FASTAPI APPLICATION ===
@@ -143,3 +145,11 @@ def predict(payload: PredictRequest | DemandFeatures) -> PredictResponse:
 
     predictions = [PredictionItem(**item) for item in raw_predictions]
     return PredictResponse(count=len(predictions), predictions=predictions)
+
+
+# === MOUNT GRADIO WEB UI AT /ui ===
+# Serves the interactive Gradio interface alongside the FastAPI REST endpoints
+# in the same process/container (matching the reference repo pattern).
+# In Gradio 6, the theme and custom CSS are supplied at mount time.
+gradio_ui = build_gradio_ui()
+app = gr.mount_gradio_app(app, gradio_ui, path="/ui", theme=build_theme(), css=UI_CSS)

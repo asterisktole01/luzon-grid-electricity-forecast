@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from src.app.app import app
 from src.features.build_features import FEATURES
+
+# Gradio's internal Windows ProactorEventLoop leaves transient sockets on import;
+# filter those third-party ResourceWarnings so strict `-W error` stays green.
+pytestmark = pytest.mark.filterwarnings(
+    "ignore::ResourceWarning",
+    "ignore::pytest.PytestUnraisableExceptionWarning",
+)
 
 # Reusable FastAPI test client (calls endpoints in-memory without starting a live server).
 client = TestClient(app)
@@ -98,3 +106,40 @@ def test_predict_rejects_invalid_and_missing_fields():
 
     # 4. Empty batch payload (min_length=1 violated)
     assert client.post("/predict", json={"records": []}).status_code == 422
+
+
+def test_gradio_ui_is_mounted():
+    """GET /ui should serve the mounted Gradio web interface (200 OK)."""
+    response = client.get("/ui", follow_redirects=True)
+    assert response.status_code == 200
+
+
+# === UI HELPER TESTS (src/app/ui.py) ===
+def test_classify_load_tier_boundaries():
+    """Load tiers should switch exactly at the ELEVATED and PEAK thresholds."""
+    from src.app.ui import ELEVATED_THRESHOLD_MW, PEAK_THRESHOLD_MW, classify_load
+
+    assert classify_load(ELEVATED_THRESHOLD_MW - 0.01)[0] == "NORMAL"
+    assert classify_load(ELEVATED_THRESHOLD_MW)[0] == "ELEVATED"
+    assert classify_load(PEAK_THRESHOLD_MW - 0.01)[0] == "ELEVATED"
+    assert classify_load(PEAK_THRESHOLD_MW)[0] == "PEAK"
+
+
+def test_run_forecast_returns_kpi_html_and_chart():
+    """The UI callback should return KPI HTML (badge + 4 cards) and a matplotlib figure."""
+    from matplotlib.figure import Figure
+
+    from src.app.ui import SCENARIOS, run_forecast
+
+    html, chart = run_forecast(*SCENARIOS["Summer Peak"])
+    assert "LOAD" in html
+    for label in ("Forecast", "P10 Low", "P90 High", "Band Width"):
+        assert label in html
+    assert isinstance(chart, Figure)
+
+
+def test_all_scenarios_have_13_inputs():
+    """Every scenario preset must supply exactly one value per model input."""
+    from src.app.ui import SCENARIOS
+
+    assert all(len(values) == len(FEATURES) for values in SCENARIOS.values())

@@ -30,6 +30,8 @@ testpaths = ["tests"]
 filterwarnings = [
     "ignore:The ``noload`` loader strategy is deprecated:sqlalchemy.exc.SADeprecationWarning",
     "ignore:.*Any type hint is inferred as AnyType.*:UserWarning",
+    "ignore::ResourceWarning",
+    "ignore::pytest.PytestUnraisableExceptionWarning",
 ]
 
 [dependency-groups]
