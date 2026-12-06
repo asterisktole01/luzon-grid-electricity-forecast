@@ -89,12 +89,12 @@ footer {{ display: none !important; }}
     align-items: center;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
 }}
-.brand-wrap {{ display: flex; align-items: baseline; gap: 12px; }}
+.brand-wrap {{ display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }}
 .brand-title {{ color: {COLORS['text']}; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; margin: 0; }}
 .brand-sub {{ color: {COLORS['muted']}; font-size: 12px; margin: 0; }}
 
 /* Text-only range tabs (no pills, no borders) */
-#range-tabs {{ justify-content: flex-end; gap: 6px !important; flex-wrap: nowrap; }}
+#range-tabs {{ justify-content: flex-end; gap: 6px !important; flex-wrap: nowrap; overflow-x: auto; }}
 button.range-tab {{
     background: transparent !important;
     border: none !important;
@@ -104,9 +104,10 @@ button.range-tab {{
     color: {COLORS['muted']} !important;
     font-size: 13px !important;
     font-weight: 500 !important;
-    padding: 4px 10px !important;
+    padding: 6px 10px !important;
     min-width: auto !important;
     width: auto !important;
+    white-space: nowrap !important;
 }}
 button.range-tab:hover {{ color: {COLORS['text']} !important; }}
 button.range-tab-active {{
@@ -135,9 +136,11 @@ button.range-tab-active {{
     line-height: 1.45;
     margin: 0 0 12px;
 }}
-#controls-col button {{
+#controls-col button,
+#controls-col .upload-button {{
     border-radius: 3px !important;
-    border: none !important;
+    border: 1px solid rgba(255, 255, 255, 0.06) !important;
+    outline: none !important;
     box-shadow: none !important;
     font-weight: 600 !important;
     font-size: 13px !important;
@@ -147,6 +150,7 @@ button.range-tab-active {{
 #controls-col button.primary {{
     background: {COLORS['mint']} !important;
     color: #111315 !important;
+    border-color: transparent !important;
 }}
 #controls-col button.primary:hover {{ background: {COLORS['mint_hover']} !important; }}
 #controls-col button.secondary {{
@@ -171,51 +175,68 @@ button.range-tab-active {{
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: 12px;
+    flex-wrap: wrap;
+    gap: 6px 12px;
     margin-bottom: 12px;
 }}
 .card-title {{ color: {COLORS['text']}; font-size: 17px; font-weight: 700; margin: 0; }}
-.card-status {{ font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }}
+.card-status {{ font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; }}
 .empty-note {{ color: {COLORS['muted']}; font-size: 13px; line-height: 1.5; margin: 0; }}
 
 /* Square color legend (squares, never circles) */
-.legend-row {{ display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 12px; }}
+.legend-row {{ display: flex; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 12px; }}
 .legend-item {{ display: inline-flex; align-items: center; gap: 7px; color: {COLORS['muted']}; font-size: 12px; }}
 .legend-sq {{ width: 9px; height: 9px; border-radius: 1px; display: inline-block; flex-shrink: 0; }}
 
-/* Right-aligned data table */
-.metric-table {{
+/* Right-aligned data table (low-contrast dividers, no white outlines) */
+.gradio-container .metric-table,
+.gradio-container .metric-table thead,
+.gradio-container .metric-table tbody,
+.gradio-container .metric-table tr,
+.gradio-container .metric-table th,
+.gradio-container .metric-table td {{
+    border: none !important;
+    outline: none !important;
+    background: transparent !important;
+    box-shadow: none !important;
+}}
+.gradio-container .metric-table {{
     width: 100%;
     border-collapse: collapse;
     font-size: 13px;
-    margin-top: 6px;
+    margin-top: 4px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06) !important;
 }}
-.metric-table th {{
+.gradio-container .metric-table th {{
     color: {COLORS['muted']};
     font-weight: 600;
     font-size: 11px;
     text-transform: uppercase;
     letter-spacing: 0.05em;
-    padding: 6px 0;
-    border-bottom: 1px solid {COLORS['border']};
+    padding: 8px 2px 7px !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
     text-align: left;
 }}
-.metric-table th.num, .metric-table td.num {{
+.gradio-container .metric-table th.num,
+.gradio-container .metric-table td.num {{
     text-align: right;
     font-variant-numeric: tabular-nums;
     font-family: {', '.join(MONO_FONTS)};
+    white-space: nowrap;
 }}
-.metric-table td {{
+.gradio-container .metric-table td {{
     color: {COLORS['text']};
-    padding: 8px 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    padding: 9px 2px !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.045) !important;
 }}
-.metric-table td.lbl {{ color: {COLORS['muted']}; }}
-.metric-table tr.highlight td {{
+.gradio-container .metric-table tbody tr:last-child td {{
+    border-bottom: none !important;
+}}
+.gradio-container .metric-table td.lbl {{ color: {COLORS['muted']}; }}
+.gradio-container .metric-table tr.highlight td {{
     color: {COLORS['mint']};
     font-weight: 700;
-    border-bottom: none;
-    padding-top: 10px;
+    padding-top: 10px !important;
 }}
 
 /* Tiny green-triangle insight bullets */
@@ -258,17 +279,75 @@ button.range-tab-active {{
     line-height: 1.6;
 }}
 
-/* Plot card wrapper */
+/* Plot card wrapper (horizontally scrollable on narrow/mobile viewports like trading apps) */
 .plot-card {{
     background: {COLORS['card']} !important;
     border-radius: 3px !important;
     padding: 8px 10px !important;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24) !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    -webkit-overflow-scrolling: touch !important;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
 }}
+.plot-card::-webkit-scrollbar {{ height: 5px; }}
+.plot-card::-webkit-scrollbar-track {{ background: transparent; }}
+.plot-card::-webkit-scrollbar-thumb {{ background: rgba(255, 255, 255, 0.16); border-radius: 99px; }}
 
 @media (max-width: 768px) {{
-    #main-row {{ flex-direction: column-reverse !important; }}
-    #range-tabs {{ justify-content: flex-start; margin-top: 8px; }}
+    .gradio-container {{
+        padding: 10px 10px 22px !important;
+    }}
+    #top-bar {{
+        padding: 12px 14px;
+        margin-bottom: 12px;
+    }}
+    .brand-title {{ font-size: 16px; }}
+    .brand-sub {{ font-size: 11.5px; }}
+    #main-row {{ flex-direction: column-reverse !important; gap: 12px !important; }}
+    #main-row > div {{ min-width: 0 !important; width: 100% !important; }}
+    #controls-col {{ min-width: 0 !important; padding: 14px !important; }}
+    #range-tabs {{ justify-content: flex-start; margin-top: 6px; }}
+    button.range-tab {{ padding: 8px 12px !important; }}
+    .card {{ padding: 14px 14px; }}
+    .card-header {{ flex-direction: column; align-items: flex-start; gap: 4px; }}
+    .card-title {{ font-size: 16px; }}
+    .legend-row {{ gap: 6px 12px; }}
+    .gradio-container .metric-table {{ font-size: 13px; }}
+    .gradio-container .metric-table td {{ padding: 8px 2px !important; }}
+
+    /* Trading-app style horizontal chart panning on phones */
+    .plot-card {{
+        padding: 10px 8px 8px !important;
+        touch-action: pan-x pan-y;
+    }}
+    .plot-card::after {{
+        content: "← Swipe chart horizontally to pan →";
+        display: block;
+        position: sticky;
+        left: 0;
+        text-align: center;
+        font-size: 11px;
+        color: {COLORS['muted']};
+        opacity: 0.72;
+        padding-top: 6px;
+        letter-spacing: 0.02em;
+    }}
+    .plot-card .plot-container,
+    .plot-card .wrap,
+    .plot-card > div {{
+        overflow: visible !important;
+        min-width: max-content !important;
+    }}
+    .plot-card img,
+    .plot-card svg {{
+        min-width: 660px !important;
+        width: 660px !important;
+        max-width: none !important;
+        height: auto !important;
+        display: block !important;
+    }}
 }}
 """
 
@@ -283,6 +362,10 @@ def build_theme() -> gr.themes.Base:
         "background_fill_secondary": COLORS["card"],
         "block_background_fill": "transparent",
         "block_border_color": COLORS["border"],
+        "border_color_primary": COLORS["border"],
+        "table_border_color": "rgba(255, 255, 255, 0.06)",
+        "table_even_background_fill": "transparent",
+        "table_odd_background_fill": "transparent",
         "button_primary_background_fill": COLORS["mint"],
         "button_primary_background_fill_hover": COLORS["mint_hover"],
         "button_primary_text_color": "#111315",
@@ -310,16 +393,16 @@ def classify_load(demand_mw: float) -> tuple[str, str]:
     return "NORMAL", COLORS["normal"]
 
 
-def _dark_figure(figsize: tuple[float, float] = (8.2, 3.2)) -> tuple[Figure, Any]:
+def _dark_figure(figsize: tuple[float, float] = (8.2, 3.4)) -> tuple[Figure, Any]:
     """Create a dark flat matplotlib Figure without touching global pyplot state."""
-    fig = Figure(figsize=figsize, dpi=115)
+    fig = Figure(figsize=figsize, dpi=120)
     fig.patch.set_facecolor(COLORS["card"])
     ax = fig.add_subplot(111)
     ax.set_facecolor(COLORS["card"])
-    ax.tick_params(colors=COLORS["muted"], labelsize=8, length=0)
+    ax.tick_params(colors=COLORS["muted"], labelsize=8.5, length=0)
     for spine in ax.spines.values():
         spine.set_visible(False)
-    ax.grid(axis="y", color="#3A3D40", linewidth=0.6, alpha=0.7)
+    ax.grid(axis="y", color="#3A3D40", linewidth=0.6, alpha=0.65)
     return fig, ax
 
 
@@ -405,8 +488,10 @@ def render_monitoring_html(metrics: dict[str, Any], days: int = 30) -> str:
 
 def build_monitoring_chart(metrics: dict[str, Any]) -> Figure:
     """Plot logged point forecasts and P10–P90 bands against actual IEMOP demand."""
-    fig, ax = _dark_figure()
     records = metrics.get("records", [])
+    # Widen multi-day charts smoothly so dense ranges remain readable and pannable
+    fig_width = min(12.0, max(8.2, 8.2 + max(0, len(records) - 72) * 0.008))
+    fig, ax = _dark_figure(figsize=(fig_width, 3.4))
     if not records:
         fig.tight_layout()
         return fig
@@ -635,7 +720,7 @@ def build_gradio_ui() -> gr.Blocks:
 
         with gr.Row(elem_id="main-row", equal_height=False):
             # Left controls column (flat solid buttons, no dashed dropzones)
-            with gr.Column(scale=1, min_width=290, elem_id="controls-col"):
+            with gr.Column(scale=1, min_width=260, elem_id="controls-col"):
                 gr.HTML(
                     '<div class="panel-heading">Operations</div>'
                     '<div class="panel-desc">Ingest IEMOP RTD Regional Summary CSVs and run '
@@ -653,7 +738,7 @@ def build_gradio_ui() -> gr.Blocks:
                 ingest_status = gr.HTML("")
 
             # Right forecast & monitoring cards
-            with gr.Column(scale=2, min_width=340):
+            with gr.Column(scale=2, min_width=280):
                 live_24h_html = gr.HTML()
                 live_24h_chart = gr.Plot(show_label=False, visible=False, elem_classes=["plot-card"])
                 monitoring_html = gr.HTML()
