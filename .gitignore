@@ -26,6 +26,7 @@ models/*
 
 # Notebook checkpoints
 .ipynb_checkpoints/
+notebooks/implementation_plan.md
 
 .agents/
 graphify-out

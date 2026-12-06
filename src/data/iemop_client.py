@@ -16,7 +16,7 @@ DEFAULT_MONITORING_DB = PROJECT_ROOT / "data" / "live" / "monitoring.db"
 
 TIME_COL_CANDIDATES = ("RUN_TIME", "TIME_INTERVAL", "INTERVAL_END", "DATE_TIME", "TIME", "DATETIME")
 REGION_COL_CANDIDATES = ("REGION_NAME", "REGION", "GRID")
-DEMAND_COL_CANDIDATES = ("DEMAND", "TOTAL_DEMAND", "LOAD", "DEMAND_MW", "LOAD_MW")
+DEMAND_COL_CANDIDATES = ("DEMAND", "TOTAL_DEMAND", "LOAD", "DEMAND_MW", "LOAD_MW", "MKT_REQT")
 
 
 def _find_column(columns: pd.Index, candidates: tuple[str, ...], label: str) -> str:
@@ -39,11 +39,17 @@ def parse_iemop_rtd_csv(source: str | Path | IO[bytes] | IO[str]) -> pd.DataFram
     upper_map = {str(col).strip().upper(): str(col) for col in df.columns}
     region_col = next((upper_map[c] for c in REGION_COL_CANDIDATES if c in upper_map), None)
     if region_col is not None:
-        df = df[df[region_col].astype(str).str.strip().str.upper() == "LUZON"].copy()
+        df = df[df[region_col].astype(str).str.strip().str.upper().isin({"LUZON", "CLUZ"})].copy()
         if df.empty:
-            raise ValueError("No rows found for region 'LUZON' in the IEMOP CSV.")
+            raise ValueError("No rows found for region 'LUZON' or 'CLUZ' in the IEMOP CSV.")
 
-    df["time"] = pd.to_datetime(df[time_col]).dt.floor("h")
+    if "COMMODITY_TYPE" in upper_map:
+        comm_col = upper_map["COMMODITY_TYPE"]
+        df = df[df[comm_col].astype(str).str.strip().str.upper() == "EN"].copy()
+        if df.empty:
+            raise ValueError("No energy ('En') rows found in the IEMOP CSV.")
+
+    df["time"] = pd.to_datetime(df[time_col], format="mixed").dt.floor("h")
     df["demand_mw"] = pd.to_numeric(df[demand_col], errors="coerce")
     df = df.dropna(subset=["time", "demand_mw"])
 
@@ -168,6 +174,15 @@ def load_recent_actuals(
         return df
     df["time"] = pd.to_datetime(df["time"])
     return df.sort_values("time").reset_index(drop=True)
+
+
+def clear_monitoring_db(db_path: Path | str = DEFAULT_MONITORING_DB) -> None:
+    """Delete all recorded actuals and predictions from the SQLite monitoring database."""
+    path = init_monitoring_db(db_path)
+    with closing(sqlite3.connect(path)) as conn:
+        with conn:
+            conn.execute("DELETE FROM actuals")
+            conn.execute("DELETE FROM predictions")
 
 
 def compute_monitoring_metrics(

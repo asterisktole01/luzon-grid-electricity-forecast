@@ -9,6 +9,8 @@ Built only with Gradio Blocks, custom CSS, and matplotlib (no extra dependencies
 
 from __future__ import annotations
 
+import html
+from pathlib import Path
 from typing import Any
 
 import gradio as gr
@@ -16,13 +18,14 @@ import pandas as pd
 from matplotlib.figure import Figure
 
 from src.data.iemop_client import (
+    clear_monitoring_db,
     compute_monitoring_metrics,
     load_recent_actuals,
     parse_iemop_rtd_csv,
     upsert_actuals,
     upsert_predictions,
 )
-from src.data.weather_client import fetch_luzon_weather_forecast
+from src.data.weather_client import fetch_luzon_weather_forecast, get_next_24h_date_window
 from src.serving.inference import PEAK_ALERT_THRESHOLD_MW, predict_demand, predict_next_24h
 
 # === LOAD STATUS THRESHOLDS (UI-only, the API keeps its single `peak_alert` flag) ===
@@ -115,6 +118,17 @@ UI_CSS = f"""
 .kpi .unit {{ color: {COLORS['muted']}; font-size: 13px; margin-left: 4px; font-weight: 400; }}
 .kpi.primary {{ border-color: {COLORS['accent']}; }}
 .meta {{ color: {COLORS['muted']}; font-size: 12px; margin-top: 10px; font-family: {', '.join(MONO_FONTS)}; }}
+
+/* Compact scrollable file list for ingestion updates */
+.ingest-box {{
+    background: {COLORS['panel_alt']}; border: 1px solid {COLORS['border']};
+    border-radius: 8px; padding: 10px 12px; font-size: 13px; color: {COLORS['text']};
+}}
+.ingest-scroll {{
+    max-height: 160px; overflow-y: auto; margin-top: 8px; padding-right: 4px;
+    border-top: 1px solid {COLORS['border']}; padding-top: 6px;
+    font-family: {', '.join(MONO_FONTS)}; font-size: 12px; line-height: 1.6;
+}}
 
 /* Responsive: stack panels on mobile with results on top */
 @media (max-width: 768px) {{
@@ -362,22 +376,70 @@ def build_monitoring_chart(metrics: dict[str, Any]) -> Figure:
     return fig
 
 
-def ingest_iemop_file(file_obj: Any) -> tuple[str, str, Figure]:
-    """Ingest an uploaded IEMOP RTD CSV into monitoring.db and refresh metrics."""
-    if file_obj is None:
+def ingest_iemop_file(file_objs: Any) -> tuple[str, str, Figure]:
+    """Ingest one or more uploaded IEMOP RTD CSVs in chronological day order."""
+    if not file_objs:
         metrics = compute_monitoring_metrics(days=30)
-        return "Please select an IEMOP RTD CSV file first.", render_monitoring_html(metrics), build_monitoring_chart(metrics)
-    try:
-        hourly_df = parse_iemop_rtd_csv(file_obj.name if hasattr(file_obj, "name") else file_obj)
+        msg = '<div class="meta">Please select one or more IEMOP RTD CSV files first.</div>'
+        return msg, render_monitoring_html(metrics), build_monitoring_chart(metrics)
+
+    files = file_objs if isinstance(file_objs, (list, tuple)) else [file_objs]
+    parsed: list[tuple[pd.Timestamp, pd.Timestamp, str, pd.DataFrame]] = []
+    errors: list[str] = []
+
+    for f in files:
+        path = f.name if hasattr(f, "name") else f
+        filename = html.escape(Path(str(path)).name)
+        try:
+            hourly_df = parse_iemop_rtd_csv(path)
+            parsed.append((hourly_df["time"].min(), hourly_df["time"].max(), filename, hourly_df))
+        except Exception as exc:
+            errors.append(f"<div>• <code>{filename}</code>: {html.escape(str(exc))}</div>")
+
+    parsed.sort(key=lambda item: item[0])
+
+    rows_html: list[str] = []
+    total_rows = 0
+    for start_ts, end_ts, filename, hourly_df in parsed:
         rows_saved = upsert_actuals(hourly_df, source="iemop_csv")
-        status = (
-            f"Ingested **{rows_saved:,} hourly Luzon records** "
-            f"({hourly_df['time'].min():%Y-%m-%d %H:%M} → {hourly_df['time'].max():%Y-%m-%d %H:%M})."
+        total_rows += rows_saved
+        rows_html.append(
+            f"<div>• <strong>{start_ts:%Y-%m-%d}</strong> (<code>{filename}</code>) — "
+            f"{rows_saved:,} hrs ({start_ts:%H:%M}→{end_ts:%H:%M})</div>"
         )
-    except Exception as exc:
-        status = f"CSV ingestion failed: {exc}"
+
+    blocks: list[str] = []
+    if parsed:
+        recent_count = len(load_recent_actuals(hours=168))
+        span_start = parsed[0][0].strftime("%Y-%m-%d")
+        span_end = parsed[-1][1].strftime("%Y-%m-%d")
+        blocks.append(
+            '<div class="ingest-box">'
+            f"<div>Ingested <strong>{total_rows:,} hourly records</strong> across "
+            f"<strong>{len(parsed)} file(s)</strong> ({span_start} → {span_end})</div>"
+            f'<div class="meta" style="margin-top:4px;">Monitoring DB: {recent_count}/168 recent hours ready</div>'
+            f'<div class="ingest-scroll">{"".join(rows_html)}</div>'
+            "</div>"
+        )
+    if errors:
+        blocks.append(
+            '<div class="ingest-box" style="margin-top:8px;">'
+            "<div><strong>Failed files:</strong></div>"
+            f'<div class="ingest-scroll">{"".join(errors)}</div>'
+            "</div>"
+        )
+
+    status = "".join(blocks) if blocks else '<div class="meta">No valid CSV files were ingested.</div>'
     metrics = compute_monitoring_metrics(days=30)
     return status, render_monitoring_html(metrics), build_monitoring_chart(metrics)
+
+
+def clear_recorded_data() -> tuple[None, str, str, None, str, Figure]:
+    """Clear all actuals and forecasts from monitoring.db and reset Live UI panels."""
+    clear_monitoring_db()
+    metrics = compute_monitoring_metrics(days=30)
+    status = '<div class="meta">Cleared all recorded actuals and forecasts from monitoring.db.</div>'
+    return None, status, "", None, render_monitoring_html(metrics), build_monitoring_chart(metrics)
 
 
 def run_live_24h_forecast() -> tuple[str, Figure]:
@@ -393,12 +455,15 @@ def run_live_24h_forecast() -> tuple[str, Figure]:
             fig,
         )
 
-    weather_df = fetch_luzon_weather_forecast(forecast_days=2)
+    start_date, end_date = get_next_24h_date_window(history_df)
+    weather_df = fetch_luzon_weather_forecast(start_date=start_date, end_date=end_date)
     forecasts = predict_next_24h(history_df, weather_df)
     upsert_predictions(pd.DataFrame(forecasts))
 
     df_f = pd.DataFrame(forecasts)
     df_f["time"] = pd.to_datetime(df_f["time"])
+    win_start = df_f["time"].min()
+    win_end = df_f["time"].max()
     peak_row = df_f.loc[df_f["predicted_demand_mw"].idxmax()]
     tier, color = classify_load(float(peak_row["predicted_demand_mw"]))
 
@@ -415,13 +480,20 @@ def run_live_24h_forecast() -> tuple[str, Figure]:
         f'<div class="kpi"><div class="label">Max Band Width</div>'
         f'<div class="value">{df_f["uncertainty_band_mw"].max():,.0f}<span class="unit">MW</span></div></div>'
         "</div>"
+        f'<div class="meta">FORECAST WINDOW {win_start:%Y-%m-%d %H:%M} → {win_end:%Y-%m-%d %H:%M} · '
+        f"OPEN-METEO ({start_date} → {end_date})</div>"
     )
 
     fig, ax = _dark_figure()
     ax.plot(df_f["time"], df_f["predicted_demand_mw"], color=COLORS["accent"], lw=1.8, label="Forecast (MW)")
     ax.fill_between(df_f["time"], df_f["p10_mw"], df_f["p90_mw"], color=COLORS["accent"], alpha=0.2, label="P10–P90")
     ax.axhline(PEAK_THRESHOLD_MW, color=COLORS["peak"], linestyle="--", lw=1.0, alpha=0.7, label="Peak Alert")
-    ax.set_title("Next 24-Hour Luzon Demand Outlook", color=COLORS["text"], fontsize=10, loc="left")
+    ax.set_title(
+        f"Next 24-Hour Luzon Demand Outlook ({win_start:%Y-%m-%d %H:%M} → {win_end:%Y-%m-%d %H:%M})",
+        color=COLORS["text"],
+        fontsize=10,
+        loc="left",
+    )
     ax.set_ylabel("MW", color=COLORS["muted"], fontsize=9)
     ax.legend(facecolor=COLORS["panel_alt"], edgecolor=COLORS["border"], labelcolor=COLORS["text"], fontsize=8)
     fig.autofmt_xdate()
@@ -486,11 +558,11 @@ def build_gradio_ui() -> gr.Blocks:
                                 is_holiday = gr.Checkbox(value=defaults[4], label="PH Holiday")
 
                         with gr.Accordion("Demand History (MW)", open=False):
-                            lag_24 = gr.Number(value=defaults[5], label="Yesterday, same hour (lag_24)")
-                            lag_48 = gr.Number(value=defaults[6], label="2 days ago, same hour (lag_48)")
-                            lag_168 = gr.Number(value=defaults[7], label="Last week, same hour (lag_168)")
-                            roll_24 = gr.Number(value=defaults[8], label="24h rolling mean (roll_24)")
-                            roll_168 = gr.Number(value=defaults[9], label="7-day rolling mean (roll_168)")
+                            lag_24 = gr.Number(value=defaults[5], label="Yesterday, same hour", info="(lag_24)")
+                            lag_48 = gr.Number(value=defaults[6], label="2 days ago, same hour", info="(lag_48)")
+                            lag_168 = gr.Number(value=defaults[7], label="Last week, same hour", info="(lag_168)")
+                            roll_24 = gr.Number(value=defaults[8], label="Past 24-Hour average", info="(roll_24)")
+                            roll_168 = gr.Number(value=defaults[9], label="Past 7-Day average", info="(roll_168)")
 
                         with gr.Accordion("Weather (Luzon average)", open=False):
                             temperature = gr.Slider(15.0, 42.0, value=defaults[10], step=0.1, label="Temperature (°C)")
@@ -507,11 +579,17 @@ def build_gradio_ui() -> gr.Blocks:
             with gr.Tab("Live Demand & Performance"):
                 with gr.Row():
                     with gr.Column(scale=1, min_width=300):
-                        iemop_file = gr.File(label="Upload IEMOP RTD CSV (Luzon)", file_types=[".csv"])
-                        ingest_btn = gr.Button("Ingest IEMOP CSV", variant="secondary")
-                        ingest_status = gr.Markdown("")
+                        iemop_file = gr.File(
+                            label="Upload IEMOP RTD CSVs (Luzon)",
+                            file_types=[".csv"],
+                            file_count="multiple",
+                            height=180,
+                        )
+                        ingest_btn = gr.Button("Ingest IEMOP Regional Summary CSVs", variant="secondary")
+                        ingest_status = gr.HTML("")
                         live_24h_btn = gr.Button("Generate Next 24h Forecast (Open-Meteo)", variant="primary")
                         refresh_metrics_btn = gr.Button("Refresh Monitoring Metrics", variant="secondary")
+                        clear_db_btn = gr.Button("Clear All Recorded Data", variant="stop")
                     with gr.Column(scale=2, min_width=320):
                         live_24h_html = gr.HTML()
                         live_24h_chart = gr.Plot(show_label=False)
@@ -536,8 +614,15 @@ def build_gradio_ui() -> gr.Blocks:
             ).then(run_forecast, inputs=inputs, outputs=outputs)
 
         ingest_btn.click(ingest_iemop_file, inputs=iemop_file, outputs=[ingest_status, monitoring_html, monitoring_chart])
-        live_24h_btn.click(run_live_24h_forecast, inputs=None, outputs=[live_24h_html, live_24h_chart])
+        live_24h_btn.click(run_live_24h_forecast, inputs=None, outputs=[live_24h_html, live_24h_chart]).then(
+            refresh_monitoring_panel, inputs=None, outputs=[monitoring_html, monitoring_chart]
+        )
         refresh_metrics_btn.click(refresh_monitoring_panel, inputs=None, outputs=[monitoring_html, monitoring_chart])
+        clear_db_btn.click(
+            clear_recorded_data,
+            inputs=None,
+            outputs=[iemop_file, ingest_status, live_24h_html, live_24h_chart, monitoring_html, monitoring_chart],
+        )
 
         # Render the default scenario and current monitoring state on load.
         demo.load(run_forecast, inputs=inputs, outputs=outputs)

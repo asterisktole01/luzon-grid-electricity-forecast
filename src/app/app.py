@@ -13,7 +13,7 @@ from src.data.iemop_client import (
     upsert_actuals,
     upsert_predictions,
 )
-from src.data.weather_client import fetch_luzon_weather_forecast
+from src.data.weather_client import fetch_luzon_weather_forecast, get_next_24h_date_window
 from src.serving.inference import load_model_bundle, predict_demand, predict_next_24h
 
 # === FASTAPI APPLICATION ===
@@ -190,8 +190,9 @@ def forecast_next_24h() -> dict:
                 "Upload an IEMOP RTD CSV via POST /live/upload-iemop first."
             ),
         )
+    start_date, end_date = get_next_24h_date_window(history_df)
     try:
-        weather_df = fetch_luzon_weather_forecast(forecast_days=2)
+        weather_df = fetch_luzon_weather_forecast(start_date=start_date, end_date=end_date)
         forecasts = predict_next_24h(history_df, weather_df)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Forecast generation failed: {exc}") from exc
@@ -200,6 +201,7 @@ def forecast_next_24h() -> dict:
     peak_item = max(forecasts, key=lambda x: x["predicted_demand_mw"])
     return {
         "count": len(forecasts),
+        "weather_window": {"start_date": start_date, "end_date": end_date},
         "peak_hour": peak_item["time"],
         "peak_demand_mw": peak_item["predicted_demand_mw"],
         "forecasts": forecasts,

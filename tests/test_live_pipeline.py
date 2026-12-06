@@ -5,10 +5,17 @@ import io
 import joblib
 import numpy as np
 import pandas as pd
+import pytest
 from fastapi.testclient import TestClient
 from sklearn.dummy import DummyRegressor
 
 from src.app import app as app_module
+
+# Filter Gradio's Windows ProactorEventLoop socket warnings triggered on `src.app.app` import.
+pytestmark = pytest.mark.filterwarnings(
+    "ignore::ResourceWarning",
+    "ignore::pytest.PytestUnraisableExceptionWarning",
+)
 from src.data.iemop_client import (
     compute_monitoring_metrics,
     load_recent_actuals,
@@ -16,7 +23,16 @@ from src.data.iemop_client import (
     upsert_actuals,
     upsert_predictions,
 )
-from src.data.weather_client import parse_open_meteo_response
+from urllib.error import HTTPError
+
+from src.data import weather_client
+from src.data.weather_client import (
+    OPEN_METEO_ARCHIVE_URL,
+    OPEN_METEO_FORECAST_URL,
+    fetch_luzon_weather_forecast,
+    get_next_24h_date_window,
+    parse_open_meteo_response,
+)
 from src.features.build_features import FEATURES, TARGET
 from src.serving.inference import predict_next_24h
 
@@ -60,6 +76,48 @@ def test_parse_open_meteo_response_averages_six_cities():
     assert df["temperature_2m_mean"].tolist() == [28.5, 29.5]
     assert df["relative_humidity_2m_mean"].tolist() == [80.0, 78.0]
     assert df["shortwave_radiation_mean"].tolist() == [0.0, 100.0]
+
+
+def test_get_next_24h_date_window_from_csv_history():
+    # Full day ending at 23:00 -> next 24h falls cleanly on the single next calendar day
+    full_day_hist = pd.DataFrame({"time": pd.date_range("2026-11-28 00:00:00", "2026-12-04 23:00:00", freq="h")})
+    assert get_next_24h_date_window(full_day_hist) == ("2026-12-05", "2026-12-05")
+
+    # Partial day ending at 14:00 -> next 24h spans 2026-12-04 15:00 through 2026-12-05 14:00
+    partial_hist = pd.DataFrame({"time": pd.date_range("2026-11-28 00:00:00", "2026-12-04 14:00:00", freq="h")})
+    assert get_next_24h_date_window(partial_hist) == ("2026-12-04", "2026-12-05")
+
+
+def test_fetch_luzon_weather_uses_date_window_and_archive_fallback(monkeypatch):
+    calls: list[tuple[str, dict]] = []
+    sample_payload = [
+        {
+            "hourly": {
+                "time": ["2025-05-10T00:00", "2025-05-10T01:00"],
+                "temperature_2m": [30.0, 31.0],
+                "relative_humidity_2m": [70.0, 68.0],
+                "shortwave_radiation": [0.0, 120.0],
+            }
+        }
+        for _ in range(6)
+    ]
+
+    def fake_fetch(base_url: str, query_params: dict, timeout: int):
+        calls.append((base_url, dict(query_params)))
+        if base_url == OPEN_METEO_FORECAST_URL and query_params.get("start_date") == "2025-05-10":
+            raise HTTPError(base_url, 400, "Out of forecast range", hdrs=None, fp=None)
+        return sample_payload
+
+    monkeypatch.setattr(weather_client, "_fetch_open_meteo_json", fake_fetch)
+
+    df = fetch_luzon_weather_forecast(start_date="2025-05-10", end_date="2025-05-10")
+    assert len(df) == 2
+    assert len(calls) == 2
+    assert calls[0][0] == OPEN_METEO_FORECAST_URL
+    assert calls[0][1]["start_date"] == "2025-05-10"
+    assert calls[0][1]["end_date"] == "2025-05-10"
+    assert "forecast_days" not in calls[0][1]
+    assert calls[1][0] == OPEN_METEO_ARCHIVE_URL
 
 
 def test_parse_iemop_rtd_csv_filters_luzon_and_aggregates_hourly():
@@ -147,18 +205,21 @@ def test_live_api_endpoints(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "compute_monitoring_metrics", lambda days=30: compute_monitoring_metrics(days=days, db_path=db_path))
     monkeypatch.setattr(app_module, "upsert_actuals", lambda df, source="iemop_csv": upsert_actuals(df, db_path=db_path, source=source))
     monkeypatch.setattr(app_module, "upsert_predictions", lambda df: upsert_predictions(df, db_path=db_path))
-    monkeypatch.setattr(
-        app_module,
-        "fetch_luzon_weather_forecast",
-        lambda forecast_days=2: pd.DataFrame(
+    captured_weather_args: dict[str, str | None] = {}
+
+    def fake_weather(forecast_days=2, start_date=None, end_date=None):
+        captured_weather_args["start_date"] = start_date
+        captured_weather_args["end_date"] = end_date
+        return pd.DataFrame(
             {
                 "time": weather_times,
                 "temperature_2m_mean": np.full(24, 29.0),
                 "relative_humidity_2m_mean": np.full(24, 75.0),
                 "shortwave_radiation_mean": np.full(24, 300.0),
             }
-        ),
-    )
+        )
+
+    monkeypatch.setattr(app_module, "fetch_luzon_weather_forecast", fake_weather)
     monkeypatch.setattr(
         app_module,
         "predict_next_24h",
@@ -174,6 +235,8 @@ def test_live_api_endpoints(tmp_path, monkeypatch):
     r_fc = client.post("/live/forecast-24h")
     assert r_fc.status_code == 200
     assert r_fc.json()["count"] == 24
+    assert r_fc.json()["weather_window"] == {"start_date": "2026-12-06", "end_date": "2026-12-06"}
+    assert captured_weather_args == {"start_date": "2026-12-06", "end_date": "2026-12-06"}
 
     csv_bytes = b"RUN_TIME,REGION_NAME,DEMAND\n2026-12-06 00:00:00,LUZON,9450\n"
     r_up = client.post("/live/upload-iemop", files={"file": ("rtd.csv", csv_bytes, "text/csv")})

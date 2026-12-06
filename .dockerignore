@@ -1,0 +1,10 @@
+.venv/
+.git/
+data/raw/
+data/processed/ 
+mlruns/ 
+mlflow.db 
+notebooks/ 
+graphify-out/ 
+__pycache__/
+.pytest_cache/
