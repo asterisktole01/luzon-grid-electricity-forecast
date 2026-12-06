@@ -22,6 +22,7 @@ data/processed/*
 
 models/*
 !models/.gitkeep
+!models/luzon_demand_gbm.joblib
 
 
 # Notebook checkpoints

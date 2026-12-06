@@ -7,7 +7,7 @@ An end-to-end, production-oriented machine learning system for **day-ahead hourl
 * **Peak-Hour Accuracy (Top 5% Load Hours):** **2.10% Peak MAPE** vs. **6.22%** baseline.
 * **Probabilistic Uncertainty (80% Interval):** `P10` = `54.39 MW`, `P50` = `112.23 MW`, `P90` = `57.68 MW` pinball loss.
 * **Simulated Financial Impact (@ PHP 9.47/kWh):** **PHP 32,355.77M** in simulated spot-market exposure savings over the 2025 test year compared to `Naive lag-168`.
-* **Automated Quality:** **17 passing `pytest` tests** covering data preprocessing, leak-free feature engineering, MLflow training/splitting, and FastAPI/Gradio serving.
+* **Automated Quality:** **23 passing `pytest` tests** covering data preprocessing, leak-free feature engineering, MLflow training/splitting, live IEMOP + Open-Meteo ingestion, and FastAPI/Gradio serving.
 
 ---
 
@@ -89,13 +89,26 @@ Implemented in `src/models/evaluate.py`:
 
 ---
 
-## 6. Deployment & Engineering (CRISP-DM Phase 6)
+## 6. Deployment, Live Workflow & Engineering (CRISP-DM Phase 6)
 
-* **Inference Layer (`src/serving/inference.py`):** Thread-safe `@lru_cache` model bundle loader (`MODEL_PATH` env override supported) returning point forecasts, `P10`/`P50`/`P90` bounds, interval width, and `peak_alert` (`>= 13,000 MW`).
+* **Inference Layer (`src/serving/inference.py`):** Thread-safe `@lru_cache` model bundle loader (`MODEL_PATH` env override supported) providing single/batch `predict_demand()` and recursive 24-hour `predict_next_24h()` forecasting with `P10`/`P50`/`P90` bounds and `peak_alert` (`>= 13,000 MW`).
+* **Live Data & Monitoring (`src/data/iemop_client.py`, `src/data/weather_client.py`):**
+  * Parses uploaded **IEMOP RTD Regional Summary CSVs** (filters to Luzon, aggregates 5-minute intervals to hourly MW) and stores actuals & logged forecasts in SQLite (`data/live/monitoring.db`).
+  * Automatically derives the next-24h date window from the latest uploaded CSV timestamp and fetches 6-city regional weather from **Open-Meteo** (`/v1/forecast` for live & recent historical dates, with automatic `/v1/archive` fallback for older backtest dates).
+  * Continuously computes **Rolling 30-day MAPE, Peak MAPE, MAE, and P10–P90 Coverage** as new actuals arrive.
 * **REST API (`src/app/app.py`):**
   * `GET /` — Health check returning model load status, feature list, and `split_date`.
   * `POST /predict` — Validates single-hour (`DemandFeatures`) or batch/24-hour (`{"records": [...]}`) payloads via Pydantic v2.
-* **Interactive UI (`src/app/ui.py`):** Gradio interface mounted directly on FastAPI at `/ui` (see `notebooks/UI_USER_GUIDE.md`).
+  * `POST /live/upload-iemop` — Ingests an IEMOP RTD CSV into `monitoring.db` and returns updated monitoring metrics.
+  * `POST /live/forecast-24h` — Fetches CSV-aligned Open-Meteo weather, generates & logs a 24-hour forecast, and returns the forecast window and peak hour.
+  * `GET /live/metrics` — Returns rolling model performance metrics and matched Predicted vs. Actual records.
+* **Interactive Web App (`src/app/ui.py`):** Dark trader-style **Live Demand & Performance** Gradio dashboard mounted directly on FastAPI at `/ui` (see [notebooks/UI_USER_GUIDE.md](notebooks/UI_USER_GUIDE.md)).
+* **Docker Containerization (`Dockerfile`, `.dockerignore`):** Single container serves both the FastAPI REST API (`/docs`, `/predict`, `/live/*`) and the Gradio dashboard (`/ui`) on port `8000`.
+
+### How the Live App Works
+1. **Upload IEMOP RTD CSVs:** Upload at least 7 days (`168` hours) of IEMOP Regional Summary CSVs and click **Ingest IEMOP Regional Summary CSVs**.
+2. **Generate Next 24h Forecast:** Click **Generate Next 24h Forecast (Open-Meteo)**. The app fetches 6-city Luzon weather for the exact 24 hours immediately following your latest CSV timestamp (supporting both **historical backtesting** and **real next-day forecasting**), runs recursive 24-hour inference, and logs the forecast to `monitoring.db`.
+3. **Track Live Accuracy:** Once actual demand for that forecasted day is uploaded, the **Continuous Model Performance · Predicted vs. Actual** chart and rolling KPIs update automatically.
 
 ![Gradio Forecast UI](visuals/gradio_app.png)
 
@@ -107,7 +120,8 @@ Implemented in `src/models/evaluate.py`:
 luzon-grid-electricity-forecast/
 ├── data/
 │   ├── raw/                        # NGCP Excel, Open-Meteo CSVs, PH holidays CSV
-│   └── processed/                  # master_dataset.csv, train_features.parquet, test_features.parquet
+│   ├── processed/                  # master_dataset.csv, train_features.parquet, test_features.parquet
+│   └── live/                       # monitoring.db (SQLite store for IEMOP actuals & logged forecasts)
 ├── models/
 │   └── luzon_demand_gbm.joblib     # Serialized point + P10/P50/P90 quantile bundle
 ├── notebooks/
@@ -116,13 +130,14 @@ luzon-grid-electricity-forecast/
 ├── scripts/
 │   └── prepare_preprocessed.py     # Builds master_dataset.csv from raw files
 ├── src/
-│   ├── data/                       # load_data.py, preprocess.py
+│   ├── data/                       # load_data.py, preprocess.py, iemop_client.py, weather_client.py
 │   ├── features/                   # build_features.py (FEATURES, TARGET, build_features)
 │   ├── models/                     # evaluate.py, train.py (MLflow + joblib + parquet splits)
-│   ├── serving/                    # inference.py (cached bundle loader & predict_demand)
-│   └── app/                        # app.py (FastAPI), ui.py (Gradio mounted at /ui)
-├── tests/                          # test_preprocess.py, test_features.py, test_models.py, test_api.py
+│   ├── serving/                    # inference.py (cached bundle loader, predict_demand, predict_next_24h)
+│   └── app/                        # app.py (FastAPI), ui.py (Gradio Live Demand & Performance at /ui)
+├── tests/                          # test_preprocess.py, test_features.py, test_models.py, test_api.py, test_live_pipeline.py
 ├── visuals/                        # EDA & forecast figures
+├── Dockerfile                      # Single-container FastAPI + Gradio build
 └── pyproject.toml                  # uv / Python >=3.13 project configuration
 ```
 
@@ -154,7 +169,14 @@ uv run uvicorn src.app.app:app --reload --port 8000
 # Gradio UI: http://127.0.0.1:8000/ui
 ```
 
-### 5. Run Automated Test Suite
+### 5. Run with Docker
 ```powershell
-uv run pytest -v
+docker build -t luzon-demand-forecast:latest .
+docker run --rm -p 8000:8000 luzon-demand-forecast:latest
+# Open http://127.0.0.1:8000/ui or http://127.0.0.1:8000/docs
+```
+
+### 6. Run Automated Test Suite
+```powershell
+uv run pytest -v -W error
 ```

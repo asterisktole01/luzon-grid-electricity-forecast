@@ -125,21 +125,42 @@ def test_classify_load_tier_boundaries():
     assert classify_load(PEAK_THRESHOLD_MW)[0] == "PEAK"
 
 
-def test_run_forecast_returns_kpi_html_and_chart():
-    """The UI callback should return KPI HTML (badge + 4 cards) and a matplotlib figure."""
+def test_render_monitoring_html_and_chart():
+    """Monitoring UI helpers should render both empty and populated states cleanly."""
     from matplotlib.figure import Figure
 
-    from src.app.ui import SCENARIOS, run_forecast
+    from src.app.ui import build_monitoring_chart, render_monitoring_html
 
-    html, chart = run_forecast(*SCENARIOS["Summer Peak"])
-    assert "LOAD" in html
-    for label in ("Forecast", "P10 Low", "P90 High", "Band Width"):
-        assert label in html
-    assert isinstance(chart, Figure)
+    empty_metrics = {"n_matched": 0, "records": []}
+    assert "No matched forecast" in render_monitoring_html(empty_metrics)
+    assert isinstance(build_monitoring_chart(empty_metrics), Figure)
 
-
-def test_all_scenarios_have_13_inputs():
-    """Every scenario preset must supply exactly one value per model input."""
-    from src.app.ui import SCENARIOS
-
-    assert all(len(values) == len(FEATURES) for values in SCENARIOS.values())
+    populated_metrics = {
+        "n_matched": 2,
+        "mape_pct": 1.14,
+        "peak_mape_pct": 3.17,
+        "mae_mw": 113.0,
+        "p10_p90_coverage_pct": 75.0,
+        "records": [
+            {
+                "time": "2026-12-05 00:00:00",
+                "actual_mw": 9000.0,
+                "predicted_demand_mw": 9100.0,
+                "p10_mw": 8900.0,
+                "p50_mw": 9100.0,
+                "p90_mw": 9300.0,
+            },
+            {
+                "time": "2026-12-05 01:00:00",
+                "actual_mw": 8800.0,
+                "predicted_demand_mw": 8750.0,
+                "p10_mw": 8600.0,
+                "p50_mw": 8750.0,
+                "p90_mw": 8950.0,
+            },
+        ],
+    }
+    html_out = render_monitoring_html(populated_metrics)
+    for label in ("Rolling MAPE", "Peak MAPE", "MAE", "P10–P90 Coverage"):
+        assert label in html_out
+    assert isinstance(build_monitoring_chart(populated_metrics), Figure)

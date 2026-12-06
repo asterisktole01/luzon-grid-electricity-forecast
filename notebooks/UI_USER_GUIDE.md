@@ -1,72 +1,49 @@
 # Luzon Grid · Demand Desk — User Guide
 
-## 1. What This Model Does
-The **Luzon Grid Electricity Demand Forecast** dashboard predicts hourly electricity demand (in **megawatts, MW**) for the Luzon Grid.
+## 1. What This Dashboard Does
+The **Luzon Grid · Demand Desk** web app provides **day-ahead 24-hour electricity demand forecasting** and **continuous model performance monitoring** for the Philippine Luzon Grid (in **megawatts, MW**).
 
-Trained on historical NGCP load data (`2013–2024`), multi-city Luzon weather, and Philippine holiday schedules using a `HistGradientBoostingRegressor`, the model produces:
-* **Point Forecast (MW):** The single best estimate of electricity demand for the target hour.
-* **P10 – P90 Uncertainty Band:** A probabilistic range where actual demand is expected to fall 80% of the time (`P10 Low` = lower bound, `P90 High` = upper bound, `Band Width` = `P90 - P10`).
-* **Grid Load Status Badge:** A quick risk indicator based on the predicted demand:
+Trained on historical NGCP load data (`2013–2024`), 6-city Luzon weather, and Philippine holiday schedules using `HistGradientBoostingRegressor`, the app produces:
+* **Next 24-Hour Demand Outlook:** Recursive hourly point forecasts (`MW`) and **P10–P90** uncertainty bands (80% prediction interval) for the 24 hours immediately following your latest uploaded IEMOP data.
+* **Grid Load Status Badge:** Quick risk indicator based on the forecasted 24-hour peak:
   * **NORMAL (Green):** `< 11,500 MW`
   * **ELEVATED (Amber):** `11,500 – 12,999 MW`
   * **PEAK (Red):** `≥ 13,000 MW` (near-record / high-stress grid conditions)
+* **Continuous Model Performance Tracking:** Automatically matches logged forecasts against newly uploaded IEMOP actuals in SQLite (`data/live/monitoring.db`) and tracks **Rolling 30-day MAPE**, **Peak MAPE**, **MAE**, and **P10–P90 Coverage**.
 
 ---
 
-## 2. Description of Inputs & Buttons
+## 2. Description of Controls & Panels
 
-### Scenario Quick-Buttons
-Located at the top of the left panel, these one-click presets fill all 13 inputs and immediately run a forecast:
-* **Summer Peak:** Hot dry-season weekday afternoon (May, 2:00 PM, `33.2 °C`, high prior demand).
-* **Weekday Normal:** Typical working-day morning (September, 10:00 AM, `29.0 °C`).
-* **Night Off-Peak:** Cool weekend early morning (January, 3:00 AM, `24.5 °C`, no solar radiation).
-* **Holiday:** Philippine holiday midday load (December, 11:00 AM, `27.0 °C`, lower demand despite weekday).
+### Left Panel (Controls)
+* **Upload IEMOP RTD CSVs (Luzon):** Select one or multiple daily IEMOP RTD Regional Summary `.csv` files. Files are automatically filtered to `LUZON` / `CLUZ` energy (`En`) rows, aggregated from 5-minute intervals to hourly MW, and sorted chronologically.
+* **Ingest IEMOP Regional Summary CSVs:** Parses and saves the uploaded files into `monitoring.db`, displays a summary of ingested dates and how many of the required `168` recent hours (7 days) are ready, and refreshes the performance chart.
+* **Generate Next 24h Forecast (Open-Meteo):**
+  * Reads the latest `168` hours from `monitoring.db`.
+  * Automatically determines the next 24-hour date window (`last_time + 1h` to `last_time + 24h`) and fetches 6-city Luzon weather (Manila, Cavite, Laguna, Batangas, Rizal, Clark) from **Open-Meteo**—using live forecasts for upcoming days, recent reanalysis weather for recent past days, or Open-Meteo's archive API for older historical dates.
+  * Runs recursive 24-hour forecasting, logs the predictions to `monitoring.db`, and updates both the **24-Hour Outlook** and **Performance** panels.
+* **Refresh Monitoring Metrics:** Re-queries `monitoring.db` and refreshes the 30-day rolling KPI cards and Predicted vs. Actual chart.
+* **Clear All Recorded Data:** Resets `monitoring.db` (deletes all ingested actuals and logged forecasts) and clears the dashboard panels for a fresh demo.
 
-### Calendar *(open by default)*
-* **Hour of Day (`0–23`):** Target hour in 24-hour format (`0` = 12:00 AM, `14` = 2:00 PM). Demand typically peaks in early-to-mid afternoon and dips overnight.
-* **Day of Week (`Monday–Sunday`):** Captures weekly business/industrial cycles.
-* **Month (`January–December`):** Captures seasonal shifts (e.g., hotter summer months vs. cooler months).
-* **Weekend (`checkbox`):** Marks Saturday/Sunday when commercial and office loads drop. *Automatically ticks or unticks whenever you change **Day of Week**.*
-* **PH Holiday (`checkbox`):** Marks a Philippine regular or special non-working holiday, which typically lowers daytime demand compared to a normal weekday.
-
-### Demand History (MW) *(collapsible section)*
-Recent grid load anchors the model to current demand levels:
-* **Yesterday, same hour (`lag_24`):** Actual demand 24 hours before the target hour (MW).
-* **2 days ago, same hour (`lag_48`):** Actual demand 48 hours before the target hour (MW).
-* **Last week, same hour (`lag_168`):** Actual demand 7 days (168 hours) earlier at the same hour and day of week (MW).
-* **24h rolling mean (`roll_24`):** Average hourly demand over the past 24 hours (MW).
-* **7-day rolling mean (`roll_168`):** Average hourly demand over the past 168 hours / 7 days (MW).
-
-### Weather (Luzon average) *(collapsible section)*
-Aggregated weather conditions across Luzon cities:
-* **Temperature (`15.0 – 42.0 °C`):** Mean 2-meter air temperature. Higher temperatures drive up air-conditioning load.
-* **Relative Humidity (`20.0 – 100.0 %`):** Mean humidity. High heat combined with humidity increases cooling demand.
-* **Solar Radiation (`0 – 1,100 W/m²`):** Mean shortwave solar radiation (`0` at night; higher on clear, sunny afternoons).
-
-### Action Button
-* **Run Forecast:** Submits your current 13 input values to the model and updates the **Load Status Badge**, **4 KPI Cards**, and **Forecast Range vs. History Chart**.
+### Right Panel (Results & Monitoring — Top on Mobile)
+* **Next 24h Peak Badge & KPI Cards:** Displays **Peak Forecast (MW)**, **Peak Hour**, **24h Mean (MW)**, **Max Band Width (MW)**, and the exact **Forecast & Open-Meteo Date Window**.
+* **Next 24-Hour Luzon Demand Outlook Chart:** Plots the hourly point forecast, shaded `P10–P90` uncertainty band, and the `13,000 MW` Peak Alert threshold line.
+* **Rolling Performance KPI Cards & Chart:** Displays **Rolling MAPE (%)**, **Peak MAPE (%)**, **MAE (MW)**, **P10–P90 Coverage (%)**, matched hour count, and the **Predicted vs. Actual (IEMOP)** comparison plot.
 
 ---
 
 ## 3. Step-by-Step Guide: How to Use the Website
 
-1. **Open the Dashboard**
-   * Go to `http://127.0.0.1:8000/ui` (or your deployed URL).
-   * On load, the page automatically runs the default **Summer Peak** scenario so you immediately see a live forecast.
-2. **Start with a Preset (Optional)**
-   * Click any of the four **Scenarios** buttons (`Summer Peak`, `Weekday Normal`, `Night Off-Peak`, or `Holiday`) to load a realistic baseline and auto-run the forecast.
-3. **Set the Target Time in *Calendar***
-   * Adjust **Hour of Day**, **Day of Week**, and **Month**.
-   * Confirm **Weekend** (updates automatically from Day of Week) and tick **PH Holiday** if forecasting a holiday.
-4. **Enter Recent Grid Load in *Demand History (MW)***
-   * Click **Demand History (MW)** to expand it.
-   * Enter the known historical MW values (`lag_24`, `lag_48`, `lag_168`, `roll_24`, `roll_168`).
-5. **Set Expected Conditions in *Weather (Luzon average)***
-   * Click **Weather (Luzon average)** to expand it.
-   * Adjust **Temperature**, **Relative Humidity**, and **Solar Radiation** sliders to match the weather forecast for that hour.
-6. **Run and Read the Forecast**
-   * Click **Run Forecast**.
-   * Check the **Results Panel** (right side on desktop, top on mobile):
-     * **Status Badge:** Quickly see if the hour is `NORMAL`, `ELEVATED`, or `PEAK`.
-     * **KPI Cards:** Read **Forecast** (point estimate), **P10 Low** (conservative floor), **P90 High** (upside risk ceiling), and **Band Width** (model uncertainty).
-     * **Chart:** Compare the forecasted `P10–P90` range against **Last Week (`lag_168`)**, **Yesterday (`lag_24`)**, and the dashed **ELEVATED** / **PEAK** threshold lines.
+### Open the Dashboard
+* Go to `http://127.0.0.1:8000/ui` (or your deployed URL).
+* On load, the page automatically displays any existing 30-day monitoring metrics stored in `monitoring.db`.
+
+### Workflow A — Historical Backtest / Live Demo (Show Predicted vs. Actual)
+1. **Upload 7+ Days of Past IEMOP CSVs** (for example, `Nov 28 – Dec 4`) and click **Ingest IEMOP Regional Summary CSVs**. Confirm the status box shows `168/168 recent hours ready`.
+2. **Generate the Next-Day Forecast:** Click **Generate Next 24h Forecast (Open-Meteo)**. The app fetches **Dec 5** historical weather from Open-Meteo and generates the 24-hour forecast for **Dec 5**.
+3. **Upload the Actual Day's CSV:** Upload the **Dec 5** IEMOP CSV and click **Ingest IEMOP Regional Summary CSVs**.
+4. **Inspect Performance:** The **Continuous Model Performance · Predicted vs. Actual** chart and rolling KPIs update immediately, comparing your logged Dec 5 forecast against actual IEMOP demand.
+
+### Workflow B — Real Next-Day Operational Forecast
+1. **Ingest Today's Latest CSV:** Upload the latest daily IEMOP CSV (you do not need to re-upload previous days unless you cleared the database) and click **Ingest IEMOP Regional Summary CSVs**.
+2. **Generate Tomorrow's Forecast:** Click **Generate Next 24h Forecast (Open-Meteo)**. Because the latest timestamp in `monitoring.db` is today, Open-Meteo automatically returns **tomorrow's live weather forecast** and outputs tomorrow's 24-hour Luzon demand outlook.
