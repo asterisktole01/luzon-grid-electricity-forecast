@@ -12,9 +12,18 @@ from __future__ import annotations
 from typing import Any
 
 import gradio as gr
+import pandas as pd
 from matplotlib.figure import Figure
 
-from src.serving.inference import PEAK_ALERT_THRESHOLD_MW, predict_demand
+from src.data.iemop_client import (
+    compute_monitoring_metrics,
+    load_recent_actuals,
+    parse_iemop_rtd_csv,
+    upsert_actuals,
+    upsert_predictions,
+)
+from src.data.weather_client import fetch_luzon_weather_forecast
+from src.serving.inference import PEAK_ALERT_THRESHOLD_MW, predict_demand, predict_next_24h
 
 # === LOAD STATUS THRESHOLDS (UI-only, the API keeps its single `peak_alert` flag) ===
 # ELEVATED threshold is a display heuristic; PEAK matches the inference module threshold.
@@ -297,6 +306,134 @@ def weekend_from_dow(dow: int) -> bool:
     return int(dow) >= 5
 
 
+def _dark_figure(figsize: tuple[float, float] = (8.0, 3.6)) -> tuple[Figure, Any]:
+    fig = Figure(figsize=figsize, dpi=110)
+    fig.patch.set_facecolor(COLORS["panel"])
+    ax = fig.add_subplot(111)
+    ax.set_facecolor(COLORS["panel"])
+    ax.tick_params(colors=COLORS["muted"], labelsize=8)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    ax.grid(axis="y", color=COLORS["border"], linewidth=0.6, alpha=0.6)
+    return fig, ax
+
+
+def render_monitoring_html(metrics: dict[str, Any]) -> str:
+    """Render rolling model performance KPI cards."""
+    if metrics["n_matched"] == 0:
+        return (
+            '<div class="meta">No matched forecast vs. actual hours yet. '
+            "Upload an IEMOP RTD Regional Summaries CSV and generate a 24h forecast to begin tracking.</div>"
+        )
+    return (
+        '<div class="kpi-grid">'
+        f'<div class="kpi primary"><div class="label">Rolling MAPE</div>'
+        f'<div class="value">{metrics["mape_pct"]:.2f}<span class="unit">%</span></div></div>'
+        f'<div class="kpi"><div class="label">Peak MAPE</div>'
+        f'<div class="value">{metrics["peak_mape_pct"]:.2f}<span class="unit">%</span></div></div>'
+        f'<div class="kpi"><div class="label">MAE</div>'
+        f'<div class="value">{metrics["mae_mw"]:,.0f}<span class="unit">MW</span></div></div>'
+        f'<div class="kpi"><div class="label">P10–P90 Coverage</div>'
+        f'<div class="value">{metrics["p10_p90_coverage_pct"]:.1f}<span class="unit">%</span></div></div>'
+        "</div>"
+        f'<div class="meta">Matched hours (last 30d): {metrics["n_matched"]:,}</div>'
+    )
+
+
+def build_monitoring_chart(metrics: dict[str, Any]) -> Figure:
+    """Plot logged P50/point forecasts against actual IEMOP demand."""
+    fig, ax = _dark_figure()
+    records = metrics.get("records", [])
+    if not records:
+        ax.set_title("Predicted vs. Actual Demand (waiting for matched data)", color=COLORS["muted"], fontsize=10)
+        fig.tight_layout()
+        return fig
+
+    df_m = pd.DataFrame(records)
+    df_m["time"] = pd.to_datetime(df_m["time"])
+    ax.plot(df_m["time"], df_m["actual_mw"], color=COLORS["text"], lw=1.4, label="Actual (IEMOP)")
+    ax.plot(df_m["time"], df_m["predicted_demand_mw"], color=COLORS["accent"], lw=1.2, label="Forecast")
+    ax.fill_between(df_m["time"], df_m["p10_mw"], df_m["p90_mw"], color=COLORS["accent"], alpha=0.2, label="P10–P90")
+    ax.set_title("Continuous Model Performance · Predicted vs. Actual", color=COLORS["text"], fontsize=10, loc="left")
+    ax.set_ylabel("MW", color=COLORS["muted"], fontsize=9)
+    ax.legend(facecolor=COLORS["panel_alt"], edgecolor=COLORS["border"], labelcolor=COLORS["text"], fontsize=8)
+    fig.autofmt_xdate()
+    fig.tight_layout()
+    return fig
+
+
+def ingest_iemop_file(file_obj: Any) -> tuple[str, str, Figure]:
+    """Ingest an uploaded IEMOP RTD CSV into monitoring.db and refresh metrics."""
+    if file_obj is None:
+        metrics = compute_monitoring_metrics(days=30)
+        return "Please select an IEMOP RTD CSV file first.", render_monitoring_html(metrics), build_monitoring_chart(metrics)
+    try:
+        hourly_df = parse_iemop_rtd_csv(file_obj.name if hasattr(file_obj, "name") else file_obj)
+        rows_saved = upsert_actuals(hourly_df, source="iemop_csv")
+        status = (
+            f"Ingested **{rows_saved:,} hourly Luzon records** "
+            f"({hourly_df['time'].min():%Y-%m-%d %H:%M} → {hourly_df['time'].max():%Y-%m-%d %H:%M})."
+        )
+    except Exception as exc:
+        status = f"CSV ingestion failed: {exc}"
+    metrics = compute_monitoring_metrics(days=30)
+    return status, render_monitoring_html(metrics), build_monitoring_chart(metrics)
+
+
+def run_live_24h_forecast() -> tuple[str, Figure]:
+    """Fetch Open-Meteo 24h weather, run recursive 24h forecast, and log to monitoring.db."""
+    history_df = load_recent_actuals(hours=168)
+    if len(history_df) < 168:
+        fig, ax = _dark_figure()
+        ax.set_title("Need at least 168 hourly actuals in monitoring.db", color=COLORS["elevated"], fontsize=10)
+        fig.tight_layout()
+        return (
+            f'<div class="meta">Found {len(history_df)}/168 hours in monitoring.db. '
+            "Upload at least 7 days of IEMOP RTD CSV data first.</div>",
+            fig,
+        )
+
+    weather_df = fetch_luzon_weather_forecast(forecast_days=2)
+    forecasts = predict_next_24h(history_df, weather_df)
+    upsert_predictions(pd.DataFrame(forecasts))
+
+    df_f = pd.DataFrame(forecasts)
+    df_f["time"] = pd.to_datetime(df_f["time"])
+    peak_row = df_f.loc[df_f["predicted_demand_mw"].idxmax()]
+    tier, color = classify_load(float(peak_row["predicted_demand_mw"]))
+
+    kpi_html = (
+        f'<div class="badge" style="color:{color};border-color:{color};background:{color}1a;">'
+        f'<span class="dot" style="background:{color};"></span>NEXT 24H PEAK · {tier}</div>'
+        '<div class="kpi-grid">'
+        f'<div class="kpi primary"><div class="label">Peak Forecast</div>'
+        f'<div class="value">{peak_row["predicted_demand_mw"]:,.0f}<span class="unit">MW</span></div></div>'
+        f'<div class="kpi"><div class="label">Peak Hour</div>'
+        f'<div class="value">{peak_row["time"]:%H:%M}</div></div>'
+        f'<div class="kpi"><div class="label">24h Mean</div>'
+        f'<div class="value">{df_f["predicted_demand_mw"].mean():,.0f}<span class="unit">MW</span></div></div>'
+        f'<div class="kpi"><div class="label">Max Band Width</div>'
+        f'<div class="value">{df_f["uncertainty_band_mw"].max():,.0f}<span class="unit">MW</span></div></div>'
+        "</div>"
+    )
+
+    fig, ax = _dark_figure()
+    ax.plot(df_f["time"], df_f["predicted_demand_mw"], color=COLORS["accent"], lw=1.8, label="Forecast (MW)")
+    ax.fill_between(df_f["time"], df_f["p10_mw"], df_f["p90_mw"], color=COLORS["accent"], alpha=0.2, label="P10–P90")
+    ax.axhline(PEAK_THRESHOLD_MW, color=COLORS["peak"], linestyle="--", lw=1.0, alpha=0.7, label="Peak Alert")
+    ax.set_title("Next 24-Hour Luzon Demand Outlook", color=COLORS["text"], fontsize=10, loc="left")
+    ax.set_ylabel("MW", color=COLORS["muted"], fontsize=9)
+    ax.legend(facecolor=COLORS["panel_alt"], edgecolor=COLORS["border"], labelcolor=COLORS["text"], fontsize=8)
+    fig.autofmt_xdate()
+    fig.tight_layout()
+    return kpi_html, fig
+
+
+def refresh_monitoring_panel() -> tuple[str, Figure]:
+    metrics = compute_monitoring_metrics(days=30)
+    return render_monitoring_html(metrics), build_monitoring_chart(metrics)
+
+
 HERO_HTML = """
 <div class="hero">
   <div class="eyebrow">LUZON GRID · DEMAND DESK</div>
@@ -328,42 +465,58 @@ def build_gradio_ui() -> gr.Blocks:
     with gr.Blocks(title="Luzon Grid · Demand Desk") as demo:
         gr.HTML(HERO_HTML)
 
-        with gr.Row(elem_id="main-row", equal_height=False):
-            # ---------------- INPUTS PANEL (left on desktop) ----------------
-            with gr.Column(scale=1, min_width=320):
-                gr.Markdown("**Scenarios**")
+        with gr.Tabs():
+            with gr.Tab("Scenario Simulator"):
+                with gr.Row(elem_id="main-row", equal_height=False):
+                    # ---------------- INPUTS PANEL (left on desktop) ----------------
+                    with gr.Column(scale=1, min_width=320):
+                        gr.Markdown("**Scenarios**")
+                        with gr.Row():
+                            scenario_buttons = [
+                                gr.Button(name, size="sm", variant="secondary", elem_classes="scenario-btn")
+                                for name in SCENARIOS
+                            ]
+
+                        with gr.Accordion("Calendar", open=True):
+                            hour = gr.Slider(0, 23, value=defaults[0], step=1, label="Hour of Day")
+                            dow = gr.Dropdown(DOW_CHOICES, value=defaults[1], label="Day of Week")
+                            month = gr.Dropdown(MONTH_CHOICES, value=defaults[2], label="Month")
+                            with gr.Row():
+                                is_weekend = gr.Checkbox(value=defaults[3], label="Weekend")
+                                is_holiday = gr.Checkbox(value=defaults[4], label="PH Holiday")
+
+                        with gr.Accordion("Demand History (MW)", open=False):
+                            lag_24 = gr.Number(value=defaults[5], label="Yesterday, same hour (lag_24)")
+                            lag_48 = gr.Number(value=defaults[6], label="2 days ago, same hour (lag_48)")
+                            lag_168 = gr.Number(value=defaults[7], label="Last week, same hour (lag_168)")
+                            roll_24 = gr.Number(value=defaults[8], label="24h rolling mean (roll_24)")
+                            roll_168 = gr.Number(value=defaults[9], label="7-day rolling mean (roll_168)")
+
+                        with gr.Accordion("Weather (Luzon average)", open=False):
+                            temperature = gr.Slider(15.0, 42.0, value=defaults[10], step=0.1, label="Temperature (°C)")
+                            humidity = gr.Slider(20.0, 100.0, value=defaults[11], step=0.5, label="Relative Humidity (%)")
+                            radiation = gr.Slider(0.0, 1100.0, value=defaults[12], step=10.0, label="Solar Radiation (W/m²)")
+
+                        forecast_btn = gr.Button("Run Forecast", variant="primary", size="lg")
+
+                    # ---------------- RESULTS PANEL (right on desktop, top on mobile) ----------------
+                    with gr.Column(scale=2, min_width=320):
+                        kpi_html = gr.HTML()
+                        chart = gr.Plot(show_label=False)
+
+            with gr.Tab("Live Demand & Performance"):
                 with gr.Row():
-                    scenario_buttons = [
-                        gr.Button(name, size="sm", variant="secondary", elem_classes="scenario-btn")
-                        for name in SCENARIOS
-                    ]
-
-                with gr.Accordion("Calendar", open=True):
-                    hour = gr.Slider(0, 23, value=defaults[0], step=1, label="Hour of Day")
-                    dow = gr.Dropdown(DOW_CHOICES, value=defaults[1], label="Day of Week")
-                    month = gr.Dropdown(MONTH_CHOICES, value=defaults[2], label="Month")
-                    with gr.Row():
-                        is_weekend = gr.Checkbox(value=defaults[3], label="Weekend")
-                        is_holiday = gr.Checkbox(value=defaults[4], label="PH Holiday")
-
-                with gr.Accordion("Demand History (MW)", open=False):
-                    lag_24 = gr.Number(value=defaults[5], label="Yesterday, same hour (lag_24)")
-                    lag_48 = gr.Number(value=defaults[6], label="2 days ago, same hour (lag_48)")
-                    lag_168 = gr.Number(value=defaults[7], label="Last week, same hour (lag_168)")
-                    roll_24 = gr.Number(value=defaults[8], label="24h rolling mean (roll_24)")
-                    roll_168 = gr.Number(value=defaults[9], label="7-day rolling mean (roll_168)")
-
-                with gr.Accordion("Weather (Luzon average)", open=False):
-                    temperature = gr.Slider(15.0, 42.0, value=defaults[10], step=0.1, label="Temperature (°C)")
-                    humidity = gr.Slider(20.0, 100.0, value=defaults[11], step=0.5, label="Relative Humidity (%)")
-                    radiation = gr.Slider(0.0, 1100.0, value=defaults[12], step=10.0, label="Solar Radiation (W/m²)")
-
-                forecast_btn = gr.Button("Run Forecast", variant="primary", size="lg")
-
-            # ---------------- RESULTS PANEL (right on desktop, top on mobile) ----------------
-            with gr.Column(scale=2, min_width=320):
-                kpi_html = gr.HTML()
-                chart = gr.Plot(show_label=False)
+                    with gr.Column(scale=1, min_width=300):
+                        iemop_file = gr.File(label="Upload IEMOP RTD CSV (Luzon)", file_types=[".csv"])
+                        ingest_btn = gr.Button("Ingest IEMOP CSV", variant="secondary")
+                        ingest_status = gr.Markdown("")
+                        live_24h_btn = gr.Button("Generate Next 24h Forecast (Open-Meteo)", variant="primary")
+                        refresh_metrics_btn = gr.Button("Refresh Monitoring Metrics", variant="secondary")
+                    with gr.Column(scale=2, min_width=320):
+                        live_24h_html = gr.HTML()
+                        live_24h_chart = gr.Plot(show_label=False)
+                        monitoring_html = gr.HTML()
+                        monitoring_chart = gr.Plot(show_label=False)
 
         # Shared input order (must match SCENARIOS value order and run_forecast signature).
         inputs = [
@@ -382,7 +535,12 @@ def build_gradio_ui() -> gr.Blocks:
                 lambda name=button.value: load_scenario(name), inputs=None, outputs=inputs
             ).then(run_forecast, inputs=inputs, outputs=outputs)
 
-        # Render the default scenario as soon as the page loads.
+        ingest_btn.click(ingest_iemop_file, inputs=iemop_file, outputs=[ingest_status, monitoring_html, monitoring_chart])
+        live_24h_btn.click(run_live_24h_forecast, inputs=None, outputs=[live_24h_html, live_24h_chart])
+        refresh_metrics_btn.click(refresh_monitoring_panel, inputs=None, outputs=[monitoring_html, monitoring_chart])
+
+        # Render the default scenario and current monitoring state on load.
         demo.load(run_forecast, inputs=inputs, outputs=outputs)
+        demo.load(refresh_monitoring_panel, inputs=None, outputs=[monitoring_html, monitoring_chart])
 
     return demo

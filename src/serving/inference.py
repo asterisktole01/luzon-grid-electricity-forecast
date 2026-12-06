@@ -16,6 +16,7 @@ from src.features.build_features import FEATURES
 # In production: uses the model bundle copied into the container at build time
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MODEL_PATH = PROJECT_ROOT / "models" / "luzon_demand_gbm.joblib"
+DEFAULT_HOLIDAYS_PATH = PROJECT_ROOT / "data" / "raw" / "holidays_ph_2013_2026.csv"
 
 # Grid load threshold (MW) above which a predicted hour is flagged as a peak-load alert.
 # Luzon Grid historical peak demand approaches ~13,000-14,000 MW during hot dry-season afternoons.
@@ -155,3 +156,73 @@ def predict_demand(
         )
 
     return results
+
+
+def _load_holiday_dates(holidays_path: Path = DEFAULT_HOLIDAYS_PATH) -> set[pd.Timestamp]:
+    """Load normalized Philippine holiday dates if the CSV exists."""
+    if not holidays_path.exists():
+        return set()
+    df_h = pd.read_csv(holidays_path)
+    return set(pd.to_datetime(df_h["date"]).dt.normalize())
+
+
+def predict_next_24h(
+    history_df: pd.DataFrame,
+    weather_forecast_df: pd.DataFrame,
+    holiday_dates: set[pd.Timestamp] | None = None,
+    model_path: str | Path | None = None,
+    peak_threshold_mw: float = PEAK_ALERT_THRESHOLD_MW,
+) -> list[dict[str, Any]]:
+    """Recursively forecast the next 24 hours using recent demand history and weather."""
+    hist = history_df.copy()
+    hist["time"] = pd.to_datetime(hist["time"])
+    hist = hist.sort_values("time").reset_index(drop=True)
+    if len(hist) < 168:
+        raise ValueError(
+            f"At least 168 hours of demand history are required for 24h forecasting (got {len(hist)})."
+        )
+
+    weather = weather_forecast_df.copy()
+    weather["time"] = pd.to_datetime(weather["time"])
+    weather = weather.sort_values("time").set_index("time")
+    if weather.empty:
+        raise ValueError("Weather forecast DataFrame is empty.")
+
+    holidays_set = holiday_dates if holiday_dates is not None else _load_holiday_dates()
+
+    last_time = hist["time"].iloc[-1]
+    future_times = pd.date_range(last_time + pd.Timedelta(hours=1), periods=24, freq="h")
+    demand_buffer: list[float] = hist["demand_mw"].tail(168).astype(float).tolist()
+
+    forecasts: list[dict[str, Any]] = []
+    for ts in future_times:
+        if ts in weather.index:
+            w_row = weather.loc[ts]
+            if isinstance(w_row, pd.DataFrame):
+                w_row = w_row.iloc[0]
+        else:
+            # Fallback to nearest available forecast timestamp
+            nearest_idx = weather.index.get_indexer([ts], method="nearest")[0]
+            w_row = weather.iloc[nearest_idx]
+
+        dow = int(ts.day_of_week)
+        record = {
+            "hour": int(ts.hour),
+            "dow": dow,
+            "month": int(ts.month),
+            "is_weekend": int(dow >= 5),
+            "is_holiday_int": int(ts.normalize() in holidays_set),
+            "lag_24": float(demand_buffer[-24]),
+            "lag_48": float(demand_buffer[-48]),
+            "lag_168": float(demand_buffer[-168]),
+            "roll_24": float(sum(demand_buffer[-24:]) / 24.0),
+            "roll_168": float(sum(demand_buffer[-168:]) / 168.0),
+            "temperature_2m_mean": float(w_row["temperature_2m_mean"]),
+            "relative_humidity_2m_mean": float(w_row["relative_humidity_2m_mean"]),
+            "shortwave_radiation_mean": float(w_row["shortwave_radiation_mean"]),
+        }
+        pred = predict_demand(record, model_path=model_path, peak_threshold_mw=peak_threshold_mw)[0]
+        demand_buffer.append(pred["predicted_demand_mw"])
+        forecasts.append({"time": ts.strftime("%Y-%m-%d %H:%M:%S"), **pred})
+
+    return forecasts

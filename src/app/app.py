@@ -1,11 +1,20 @@
 from __future__ import annotations
 
 import gradio as gr
-from fastapi import FastAPI, HTTPException
+import pandas as pd
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.app.ui import UI_CSS, build_gradio_ui, build_theme
-from src.serving.inference import load_model_bundle, predict_demand
+from src.data.iemop_client import (
+    compute_monitoring_metrics,
+    load_recent_actuals,
+    parse_iemop_rtd_csv,
+    upsert_actuals,
+    upsert_predictions,
+)
+from src.data.weather_client import fetch_luzon_weather_forecast
+from src.serving.inference import load_model_bundle, predict_demand, predict_next_24h
 
 # === FASTAPI APPLICATION ===
 app = FastAPI(
@@ -145,6 +154,56 @@ def predict(payload: PredictRequest | DemandFeatures) -> PredictResponse:
 
     predictions = [PredictionItem(**item) for item in raw_predictions]
     return PredictResponse(count=len(predictions), predictions=predictions)
+
+
+@app.get("/live/metrics", tags=["Live Monitoring"])
+def get_live_metrics(days: int = 30) -> dict:
+    """Return rolling model performance metrics comparing logged forecasts vs. IEMOP actuals."""
+    return compute_monitoring_metrics(days=days)
+
+
+@app.post("/live/upload-iemop", tags=["Live Monitoring"])
+async def upload_iemop_csv(file: UploadFile = File(...)) -> dict:
+    """Ingest an IEMOP RTD Regional Summary CSV into the local monitoring store."""
+    try:
+        hourly_df = parse_iemop_rtd_csv(file.file)
+        rows_saved = upsert_actuals(hourly_df, source="iemop_csv")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "rows_ingested": rows_saved,
+        "start": hourly_df["time"].min().strftime("%Y-%m-%d %H:%M:%S"),
+        "end": hourly_df["time"].max().strftime("%Y-%m-%d %H:%M:%S"),
+        "metrics": compute_monitoring_metrics(days=30),
+    }
+
+
+@app.post("/live/forecast-24h", tags=["Live Monitoring"])
+def forecast_next_24h() -> dict:
+    """Generate and log a 24h Luzon demand forecast using recent actuals and Open-Meteo weather."""
+    history_df = load_recent_actuals(hours=168)
+    if len(history_df) < 168:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Need at least 168 hourly actuals in monitoring.db (found {len(history_df)}). "
+                "Upload an IEMOP RTD CSV via POST /live/upload-iemop first."
+            ),
+        )
+    try:
+        weather_df = fetch_luzon_weather_forecast(forecast_days=2)
+        forecasts = predict_next_24h(history_df, weather_df)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Forecast generation failed: {exc}") from exc
+
+    upsert_predictions(pd.DataFrame(forecasts))
+    peak_item = max(forecasts, key=lambda x: x["predicted_demand_mw"])
+    return {
+        "count": len(forecasts),
+        "peak_hour": peak_item["time"],
+        "peak_demand_mw": peak_item["predicted_demand_mw"],
+        "forecasts": forecasts,
+    }
 
 
 # === MOUNT GRADIO WEB UI AT /ui ===
