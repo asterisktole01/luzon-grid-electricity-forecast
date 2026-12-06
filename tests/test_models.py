@@ -66,6 +66,7 @@ def test_split_temporal_and_save_splits(tmp_path):
 @pytest.mark.filterwarnings(
     "ignore:The ``noload`` loader strategy is deprecated:sqlalchemy.exc.SADeprecationWarning",
     "ignore:.*Any type hint is inferred as AnyType.*:UserWarning",
+    "ignore::pytest.PytestUnraisableExceptionWarning",
 )
 def test_train_and_log_end_to_end(tmp_path):
     df_master = _make_synthetic_master(500)
